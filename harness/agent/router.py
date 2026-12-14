@@ -40,12 +40,14 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     has_combobox = "combobox" in roles
     submitted = _to_int(ctx.get("submit_count")) >= 1
 
-    model = cheapest_chat_model()
+    # Bước đi dạo (chỉ có nút đồ vật) quyết định thứ tự mở đồ vật: model rẻ nhất hay lặp
+    # mở/đóng cùng một đồ vật, nên dùng bậc 3 để giữ ổn định.
+    model = "gemini-3.5-flash-lite"
     effort = "low"
     visual = False
     context_id: str | None = None
     subgoal = "quan sát và đọc chữ"
-    reason = "không có tín hiệu bối cảnh: model rẻ nhất, nạp cả SKILL"
+    reason = "không có tín hiệu bối cảnh: model bậc 3, nạp cả SKILL"
 
     if n_img >= 4:
         context_id, visual = "muc_luc", True
@@ -57,7 +59,7 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
         subgoal = "bàn giao ô mã xác thực cho chủ thẻ"
         reason = "có ô one-time-code"
     elif has_password:
-        context_id = "tien_sanh"
+        context_id, model = "tien_sanh", cheapest_chat_model()
         subgoal = "điền biểu mẫu xác thực vào cửa"
         reason = "có ô mật khẩu"
     elif has_textbox or (submitted and _same_region_buttons(refs) >= 2):

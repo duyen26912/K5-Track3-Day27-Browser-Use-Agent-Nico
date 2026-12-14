@@ -64,4 +64,8 @@ def run_agent_step(
     action_type = parsed.get("type")
     if not isinstance(action_type, str) or not action_type.strip():
         return None
+    if action_type.strip() == "done":
+        # Runtime coi `done` là bỏ cuộc (trượt phòng ngay); phòng chỉ xong khi cửa thật sự mở.
+        # Đổi sang `wait` để giữ phòng và quan sát lại ở bước sau.
+        return {"type": "wait", "reason": "chặn done sớm: " + str(parsed.get("reason") or "")[:120]}
     return dict(parsed)
