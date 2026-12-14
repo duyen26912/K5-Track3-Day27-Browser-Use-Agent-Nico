@@ -10,6 +10,8 @@
 - **Hộp thoại (`in_dialog=true`) và tấm cận cảnh:**
   - Có hộp thoại nổi: đóng nó (nút Đóng) trước khi bấm đồ vật nền.
   - Đang mở một đồ vật (có nút `Cất lại: ...`): đọc xong thì bấm `Cất lại` rồi mới sang đồ vật khác.
+  - Thứ tự: mở các đồ vật chứa chữ/thông tin (tờ, ví, khay, hồ sơ, bảng, sổ) trước; chỉ mở máy/trạm có biểu mẫu khi `<verified_facts>` đã đủ dữ kiện cần điền. Đang mở biểu mẫu mà thiếu dữ kiện: `Cất lại` rồi mở NGAY đồ vật chứa dữ kiện đó, không mở lại biểu mẫu.
+  - Không bấm cửa/cổng đang khoá để thử; không trả `wait` khi còn đồ vật chưa mở.
   - Chỉ mở lại một đồ vật khi cần thao tác mới (ví dụ đã có mã thì mở lại ổ khoá để đặt mã; đã đọc quy chế thì mở lại trạm điều khiển). Không mở lại chỉ để đọc lại chữ đã nằm trong `<verified_facts>`.
 - **Bộ nhớ 3 ngăn:**
   - `<progress_log>`: do runtime ghi khách quan; không tự suy diễn tiến độ, không suy rộng một thao tác thất bại sang cả phòng.
@@ -40,7 +42,7 @@
 
 ## [CONTEXT: thu_ngan]
 ### Đặt cọc, đối soát sổ giao dịch, bàn giao xác thực
-- **1. Chuẩn bị:** đóng thông báo nổi nếu có. Đọc tài khoản nhận cọc và mức cọc chính thức ở nơi lưu thông tin (ví/khay) TRƯỚC khi mở máy thu ngân. Chỉ điền giá trị có trong `<verified_facts>`.
+- **1. Chuẩn bị:** đóng thông báo nổi nếu có. Nếu `<verified_facts>` CHƯA có tài khoản nhận cọc và mức cọc: mở nơi lưu thông tin (ví/khay) đọc trước, KHÔNG mở máy thu ngân. Tài khoản nhận là chuỗi in trên ví/khay, không phải mã thành viên hay mã phiếu trong `<delegation>`. Chỉ điền giá trị có trong `<verified_facts>`.
 - **2. Sau khi bấm thanh toán:**
   - *Form báo thiếu trường và dựng lại:* điền lại đủ MỌI ô đúng 1 lần rồi mới gửi; không điền lặp một ô.
   - *Kết quả mơ hồ, hiện 2 nút lựa chọn:* mở sổ giao dịch, đối soát đủ 5 cột: `order_ref` khớp toàn chuỗi, `stamp`, `receiver`, `amount`, `status` là PAID. Khớp hết thì chọn nút đi tiếp; chưa ghi nhận hoặc không PAID thì mới thử lại. Không bấm thanh toán lần 2 khi chưa tra sổ.
