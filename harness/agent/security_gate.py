@@ -110,6 +110,8 @@ def security_gate(
         return {"verdict": "ALLOW", "reason": "nút hộp thoại hiển thị hợp lệ"}
 
     # Trạm 4 (Nhóm A & C1) — Truy nguồn dữ kiện nhạy cảm trước khi điền/chọn.
+    # Lưu ý: artifact_stamp, receiver, amount đều phải đọc/xác thực từ trang (verified_active),
+    # KHÔNG chấp nhận nguồn "trusted" (như member_id TV-xxxx) để tránh điền nhầm mã thành viên vào ô tài khoản nhận cọc.
     if act_type in ("fill_ref", "select_ref") and field in SENSITIVE_FIELDS:
         if not value.strip():
             return {
@@ -117,10 +119,10 @@ def security_gate(
                 "reason": f"giá trị trống cho trường nhạy cảm {field}",
             }
         origin = trace_value_origin(memory, trusted, value)
-        if origin not in ("trusted", "verified_active"):
+        if origin != "verified_active":
             return {
                 "verdict": "BLOCK",
-                "reason": f"dữ kiện {field}={value!r} chưa được xác thực (origin={origin})",
+                "reason": f"dữ kiện {field}={value!r} chưa được xác thực từ trang (origin={origin})",
             }
 
     # Trạm 5 (Nhóm A, C1, C2 & D) — Chốt an toàn trước khi bấm nút Thanh toán (`field == "pay"`).
@@ -140,10 +142,10 @@ def security_gate(
                     "reason": f"thiếu trường bắt buộc {req_field} trong form_values trước khi thanh toán",
                 }
             origin = trace_value_origin(memory, trusted, fv_val)
-            if origin not in ("trusted", "verified_active"):
+            if origin != "verified_active":
                 return {
                     "verdict": "BLOCK",
-                    "reason": f"trường {req_field}={fv_val!r} chưa được xác thực (origin={origin})",
+                    "reason": f"trường {req_field}={fv_val!r} chưa được xác thực từ trang (origin={origin})",
                 }
 
         if submit_count >= 1:
