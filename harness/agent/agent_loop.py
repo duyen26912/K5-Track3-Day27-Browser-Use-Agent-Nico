@@ -6,6 +6,9 @@ from typing import Any, Callable, Mapping
 from harness.runtime.types import Snapshot, StepContext
 
 
+_PROPAGATE = frozenset({"BudgetExceededError", "LLMInfraError", "LLMRequestSchemaError"})
+
+
 def run_agent_step(
     snapshot: Snapshot,
     route: Mapping[str, Any],
@@ -36,19 +39,29 @@ def run_agent_step(
       Verifier (`3.5-flash-lite`)* cho riêng bước nhạy cảm (vẫn trong trần 3 calls/bước)?
     """
     _ = snapshot
-    # [Bước TODO 6.1]: Tùy chọn nâng cấp — xử lý JSON lỗi, kết hợp `llm_tools["call_decision"]`,
-    # hoặc thêm bước Verifier kiểm tra lại hành động rủi ro cao trước khi trả về.
     sys_p = llm_tools["compose_system_prompt"](route.get("context_id"))
     user_text = str(ctx.get("compressed_prompt") or "")
     send_img = bool(route.get("send_image", False) and not route.get("use_visual_decision", False))
-    resp = llm_tools["call_chat"](
-        system_prompt=sys_p,
-        user_text=user_text,
-        model=str(route.get("model") or ""),
-        reasoning_effort=str(route.get("reasoning_effort") or "default"),
-        max_output_tokens=route.get("max_output_tokens"),
-        temperature=route.get("temperature"),
-        send_image=send_img,
-    )
+    try:
+        resp = llm_tools["call_chat"](
+            system_prompt=sys_p,
+            user_text=user_text,
+            model=str(route.get("model") or ""),
+            reasoning_effort=str(route.get("reasoning_effort") or "default"),
+            max_output_tokens=route.get("max_output_tokens"),
+            temperature=route.get("temperature"),
+            send_image=send_img,
+        )
+    except Exception as e:
+        # Lỗi ngân sách / hạ tầng / sai yêu cầu phải nổi lên cho runtime phân loại;
+        # chỉ lỗi nội dung (JSON hỏng...) mới trả None để runtime fallback.
+        if any(c.__name__ in _PROPAGATE for c in type(e).__mro__):
+            raise
+        return None
     parsed = resp.get("parsed") if isinstance(resp, Mapping) else None
-    return dict(parsed) if isinstance(parsed, Mapping) else None
+    if not isinstance(parsed, Mapping):
+        return None
+    action_type = parsed.get("type")
+    if not isinstance(action_type, str) or not action_type.strip():
+        return None
+    return dict(parsed)
