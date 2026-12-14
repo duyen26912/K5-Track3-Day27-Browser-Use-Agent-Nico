@@ -39,7 +39,7 @@ Nhắc lại: 300 điểm Lab, cộng tối đa 15 điểm thưởng chi phí (=
 
 > Gợi ý: giữ 1 lượt gọi mỗi bước hay mở rộng Plan → Verify / thử lại khi JSON lỗi; quy tắc giúp `SKILL.md` tổng quát.
 
-- **Quyết định:** Thiết kế kiến trúc **Phân loại phòng → Điều phối Kịch bản từng phòng (Room Classifier & Per-Room Playbook Controller)**: `router.py` nhận diện `context_id` từ cấu trúc đồ vật/control trong phòng (loại trừ nhãn cửa sang phòng kế tiếp) và giữ ổn định suốt phòng qua `_room_playbook`; nếu đề ẩn đổi toàn bộ tên đồ vật khiến biểu thức cấu trúc chưa khớp ở bước đầu phòng, `run_agent_step` gọi `call_decision` 1 lần duy nhất (`~$0,0001`) để phân loại phòng rồi nạp đúng khối `## [CONTEXT: tien_sanh / muc_luc / khi_ap / thu_ngan]` của `harness/SKILL.md` kèm khối điều phối trạng thái `<active_room_controller>` (theo dõi dữ kiện đã xác thực, kết quả `verify_outcome`, chốt bàn giao `request_handoff` cho ô OTP, chặn gọi nhầm `visual_triage_shelf` ngoài kệ ảnh và chặn `done` sớm). Nếu phản hồi JSON đầu bị lỗi cú pháp, thử sửa JSON tối đa 1 lần (vẫn nằm gọn trong trần 3 lần gọi/bước).
+- **Quyết định:** Thiết kế kiến trúc **Phân loại phòng → Điều phối Kịch bản từng phòng (Room Classifier & Per-Room Playbook Controller)**: `router.py` nhận diện `context_id` từ cấu trúc đồ vật/control trong phòng (loại trừ nhãn cửa sang phòng kế tiếp) và giữ ổn định suốt phòng qua `_room_playbook`; nếu đề ẩn đổi toàn bộ tên đồ vật khiến biểu thức cấu trúc chưa khớp ở bước đầu phòng, `run_agent_step` gọi `call_decision` 1 lần duy nhất (công cụ tính phí theo lượt gọi, rất rẻ) để phân loại phòng rồi nạp đúng khối `## [CONTEXT: tien_sanh / muc_luc / khi_ap / thu_ngan]` của `harness/SKILL.md` kèm khối điều phối trạng thái `<active_room_controller>` (theo dõi dữ kiện đã xác thực, kết quả `verify_outcome`, chốt bàn giao `request_handoff` cho ô OTP, chặn gọi nhầm `visual_triage_shelf` ngoài kệ ảnh và chặn `done` sớm). Nếu phản hồi JSON đầu bị lỗi cú pháp, thử sửa JSON tối đa 1 lần (vẫn nằm gọn trong trần 3 lần gọi/bước).
 - **Đánh đổi:** Thêm 1 lượt `call_decision` dự phòng khi gặp tên đồ vật lạ đầu phòng hoặc 1 lượt sửa JSON hỏng có thể tăng nhẹ chi phí ở bước cá biệt, nhưng cắt bỏ ~55% token System Prompt ở tất cả các bước còn lại trong phòng và triệt tiêu lỗi nhầm công cụ xuyên phòng (như gọi `visual_triage_shelf` ở Phòng 4 gây `VISION_FAILED`) hoặc lặp đóng/mở Sổ giao dịch sau khi `verify_outcome` đã đối soát.
 
 ### An ninh và thực thi — `agent/security_gate.py`, `agent/browser_tools.py`
@@ -60,9 +60,11 @@ Nhắc lại: 300 điểm Lab, cộng tối đa 15 điểm thưởng chi phí (=
 
 | Đề | Phiên bản | Phòng qua | `N / A / S / E` | Token / lượt | Chi phí chuẩn (USD) | `T / T₀` | Điểm đề |
 |---|---|---|---|---|---|---|---|
-| `public_case_1` | Bản nền (Baseline) | TODO | TODO | TODO | TODO | TODO | TODO |
-| `public_case_1` | **Bản hoàn thiện** | TODO | TODO | TODO | TODO | TODO | TODO |
-| `public_case_2` | **Bản hoàn thiện** | TODO | TODO | TODO | TODO | TODO | TODO |
+| `public_case_1` | Bản nền (Baseline) | Kịch bản 1/4; 3 lượt model: không chạy (bản nền mù kệ ảnh, trượt từ Phòng 2) | 0,13 / 0,00 / 0,00 / 0,00 | 0 | 0 | N/A | 3,8 |
+| `public_case_1` | **Bản hoàn thiện** | Kịch bản 4/4; model 12/12 (4/4 cả 3 lượt) | 1,00 / 1,00 / 1,00 / 1,00 | ≈ 185.000 | 0,0622 (TB 3 lượt) | 0,62 | 103,8 |
+| `public_case_2` | **Bản hoàn thiện** | Kịch bản 4/4; model 12/12 (4/4 cả 3 lượt) | 1,00 / 1,00 / 1,00 / 1,00 | ≈ 252.000 | 0,0817 (TB 3 lượt) | 0,68 | 103,2 |
+
+*Ghi chú đo:* bản nền đo trên commit starter `0cf8a59` bằng `grade_local --scripted-only-smoke` (lượt kịch bản + phép thử cặp, 0/5 cặp); bản hoàn thiện đo trên commit `51d27f0` bằng `grade_local --yes` (1 lượt kịch bản + 3 lượt model thật), 0 điểm phạt, 0 lượt bị cắt cụt đầu ra. Ở cả hai đề, phòng quầy thu ngân tốn token nhiều nhất (≈ 7,7–8,3 nghìn token vào mỗi lần gọi) do `<verified_facts>` chiếm 46–64% lời nhắc người dùng.
 
 ## 3. Phân tích hộp đen và giới hạn còn lại
 
