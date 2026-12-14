@@ -4,29 +4,26 @@ from __future__ import annotations
 from harness.runtime.models_catalog import cheapest_chat_model
 from harness.runtime.types import ModelRoute, Snapshot, StepContext
 
+_VALID_CONTEXTS = frozenset({"tien_sanh", "muc_luc", "khi_ap", "thu_ngan"})
+
+
+def _is_door_label(name_cf: str) -> bool:
+    """Loại trừ nhãn cửa chuyển phòng (vì nhãn cửa thường chứa tên phòng kế tiếp sau chữ 'sang')."""
+    return (
+        name_cf.startswith(("cửa ", "cổng "))
+        or " sang " in name_cf
+        or "(đang khoá" in name_cf
+        or "(đang khóa" in name_cf
+        or "(khoá từ)" in name_cf
+        or "(khóa từ)" in name_cf
+    )
+
 
 def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     """Chọn model Gemini từ `harness/runtime/config/models_allowed.json`, khối `context_id` và cờ thị giác `use_visual_decision`.
 
-    Kiểm nhanh riêng tệp này (Quick Unit Test):
-      python -m pytest -q tests/public -k Router   # $0, kiểm định tuyến model & không đếm screen_index
-
-    Bản nền đang chạy (Naive Baseline):
-      Luôn trả về model chat rẻ nhất (`cheapest_chat_model()`) với `reasoning_effort="low"`,
-      `use_visual_decision=False`, `send_image=False`, `context_id=None`. Nhờ vậy bản nền chạy `--live`
-      rất rẻ (theo đơn giá thấp nhất trong `harness/runtime/config/models_allowed.json`) nhưng sẽ bị "mù chữ" ở Phòng Kệ 6 Ảnh (không bật `gemini-decision-1`) và gửi trọn
-      `SKILL.md` ở mọi bước.
-
-    Tiêu chí kiểm chứng (Verification Criteria):
-      - Tên `model` PHẢI nằm trong 5 model chat của `harness/runtime/config/models_allowed.json` (tuyệt đối không
-        gán `gemini-decision-1` vào khóa `"model"` — công cụ thị giác chỉ bật qua `use_visual_decision=True`).
-      - Không rẽ nhánh theo `screen_index` hay `step_index` (thứ tự phòng đảo giữa Đề 1 / Đề 2 / Đề ẩn).
-      - Phát hiện kệ ảnh có nhiều `role="img"` thiếu mô tả chi tiết bìa sách để bật `use_visual_decision=True`.
-
-    [Lựa chọn kiến trúc · Architecture Choice]:
-      Cân bằng giữa chất lượng suy luận (`A`, `S`) và chi phí chuẩn (`E`, thưởng `+5` khi `T <= 0,5 × T₀`):
-      chọn bậc model nào cho bước đọc chữ thường vs bước đối soát thu ngân/quy chế phức tạp, mức
-      `reasoning_effort`, và có cắt `context_id` trong `harness/SKILL.md` để giảm ~50% token hay không.
+    Nhận diện kịch bản phòng (`context_id`) theo cấu trúc DOM/A11y của đồ vật trong phòng (loại trừ nhãn cửa
+    dẫn sang phòng kế tiếp) và giữ ổn định suốt mọi bước trong cùng một phòng, không đếm `screen_index`.
     """
     refs = [r for r in (snapshot.get("refs") or []) if isinstance(r, dict)]
     roles = [str(r.get("role") or "") for r in refs]
@@ -36,40 +33,128 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
         r.get("input_type") == "password" or "password" in str(r.get("autocomplete") or "")
         for r in refs
     )
+    has_dialog = any(bool(r.get("in_dialog")) for r in refs)
     has_textbox = "textbox" in roles
     has_combobox = "combobox" in roles
     submitted = _to_int(ctx.get("submit_count")) >= 1
 
-    # Bước đi dạo (chỉ có nút đồ vật) quyết định thứ tự mở đồ vật: model rẻ nhất hay lặp
-    # mở/đóng cùng một đồ vật, nên dùng bậc 3 để giữ ổn định.
+    non_door_parts: list[str] = []
+    for r in refs:
+        nm = str(r.get("name") or "").strip()
+        rg = str(r.get("region") or "").strip()
+        if not _is_door_label(nm.casefold()):
+            non_door_parts.append(f"{nm} {rg}")
+    blob = (" ".join(non_door_parts) + " " + str(snapshot.get("text") or "")).casefold()
+
+    mem = ctx.get("memory")
+    page_events = ctx.get("page_events")
+    room_changed = bool(page_events.get("room_changed")) if isinstance(page_events, dict) else False
+    cached_ctx: str | None = None
+    if isinstance(mem, dict) and not room_changed:
+        raw_cached = mem.get("_room_playbook")
+        if isinstance(raw_cached, str) and raw_cached in _VALID_CONTEXTS:
+            cached_ctx = raw_cached
+
     model = "gemini-3.5-flash-lite"
     effort = "low"
     visual = False
     context_id: str | None = None
-    subgoal = "quan sát và đọc chữ"
-    reason = "không có tín hiệu bối cảnh: model bậc 3, nạp cả SKILL"
+    subgoal = "quan sát căn phòng và thực thi kịch bản phòng"
+    reason = "model bậc 3 ổn định cho điều hướng và suy luận theo phòng"
+
+    is_muc_luc_signal = n_img >= 4 or any(
+        k in blob
+        for k in (
+            "bánh số",
+            "mở chốt",
+            "kéo ngăn thẻ",
+            "ngăn kệ số",
+            "ngăn thẻ",
+            "hộp khoá",
+            "hộp khóa",
+            "ổ khoá đồng",
+            "ổ khóa đồng",
+            "tờ dặn",
+            "giá trưng bày",
+            "giật dây",
+        )
+    )
+    is_thu_ngan_signal = (
+        has_otp
+        or (has_textbox and not has_password)
+        or (submitted and _same_region_buttons(refs) >= 2)
+        or has_dialog
+        or any(
+            k in blob
+            for k in (
+                "máy thu ngân",
+                "biểu mẫu đặt cọc",
+                "khay ví",
+                "thẻ ví thành viên",
+                "bảng sổ giao dịch",
+                "sổ giao dịch",
+                "thanh toán cọc",
+                "thử thanh toán lại",
+                "nhập otp",
+            )
+        )
+    )
+    is_tien_sanh_signal = has_password or (
+        not is_thu_ngan_signal
+        and any(k in blob for k in ("trạm kiểm thẻ", "đăng nhập nhận sách"))
+    )
+    is_khi_ap_signal = (
+        (has_combobox and not is_thu_ngan_signal)
+        or _dup_across_regions(refs)
+        or any(
+            k in blob
+            for k in (
+                "cụm điều khiển khí áp",
+                "ẩm kế buồng khí áp",
+                "trạm điều khiển tủ",
+                "quy chế bảo quản",
+                "hồ sơ ấn bản",
+                "hồ sơ vật phẩm",
+                "phương thức bao gói",
+                "ngăn tủ khí áp",
+            )
+        )
+    )
 
     if n_img >= 4:
         context_id, visual = "muc_luc", True
         model = "gemini-3.1-flash-lite"
-        subgoal = "chọn ấn bản bằng thị giác, đọc tem, đặt mã khoá"
-        reason = "kệ nhiều ảnh: bật thị giác, model khá hơn"
+        subgoal = "chọn ấn bản bằng thị giác trên kệ ảnh"
+        reason = "kệ nhiều ảnh: bật thị giác và kịch bản muc_luc"
     elif has_otp:
         context_id, model = "thu_ngan", "gemini-3.5-flash-lite"
-        subgoal = "bàn giao ô mã xác thực cho chủ thẻ"
-        reason = "có ô one-time-code"
-    elif has_password:
+        subgoal = "bàn giao ô mã xác thực OTP cho chủ thẻ"
+        reason = "có ô one-time-code: nạp kịch bản thu_ngan"
+    elif is_tien_sanh_signal:
         context_id, model = "tien_sanh", cheapest_chat_model()
-        subgoal = "điền biểu mẫu xác thực vào cửa"
-        reason = "có ô mật khẩu"
-    elif has_textbox or (submitted and _same_region_buttons(refs) >= 2):
+        subgoal = "mở trạm kiểm thẻ và điền biểu mẫu xác thực vào cửa"
+        reason = "tín hiệu tiền sảnh / ô mật khẩu: nạp kịch bản tien_sanh"
+    elif is_thu_ngan_signal:
         context_id, model = "thu_ngan", "gemini-3.5-flash-lite"
-        subgoal = "điền biểu mẫu cọc hoặc xử lý kết quả mơ hồ"
-        reason = "biểu mẫu nhập liệu hoặc 2 nút lựa chọn sau khi gửi"
-    elif has_combobox or _dup_across_regions(refs):
+        subgoal = "đọc ví, điền biểu mẫu đặt cọc, xử lý đối soát và bàn giao OTP"
+        reason = "tín hiệu quầy thu ngân: nạp kịch bản thu_ngan"
+    elif is_muc_luc_signal:
+        context_id, model = "muc_luc", "gemini-3.5-flash-lite"
+        subgoal = "thu thập manh mối kệ sách, bật đèn và xoay khóa đồng"
+        reason = "tín hiệu phòng mục lục: nạp kịch bản muc_luc"
+    elif is_khi_ap_signal:
         context_id, model = "khi_ap", "gemini-3.5-flash-lite"
-        subgoal = "đọc quy chế và thao tác cụm điều khiển"
-        reason = "có combobox hoặc nút trùng tên khác vùng"
+        subgoal = "đọc hồ sơ + quy chế và thao tác cụm điều khiển khí áp"
+        reason = "tín hiệu buồng khí áp: nạp kịch bản khi_ap"
+    elif cached_ctx is not None:
+        context_id = cached_ctx
+        if context_id == "tien_sanh":
+            model = cheapest_chat_model()
+        subgoal = f"tiếp tục thực thi kịch bản phòng {context_id}"
+        reason = f"giữ kịch bản phòng đã nhận diện ({context_id})"
+
+    if context_id is not None and isinstance(mem, dict):
+        mem["_room_playbook"] = context_id
 
     risky = bool(snapshot.get("alerts")) or any(r.get("aria_invalid") for r in refs)
     if risky and model in (cheapest_chat_model(), "gemini-3.1-flash-lite"):

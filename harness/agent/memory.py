@@ -171,6 +171,7 @@ def update_memory(
         )
 
     if events["room_changed"]:
+        memory.pop("_room_playbook", None)
         _protect_carried_dom_facts_on_room_change(memory)
 
     # Thăng cấp ứng viên mã tem nếu phòng Hộp khóa đồng vừa hoàn tất trên trình duyệt thật
@@ -243,6 +244,8 @@ def update_memory(
         text,
         re.IGNORECASE,
     )
+    if m_req is None and not is_wallet_view and "ngăn kệ số" not in norm_text:
+        m_req = re.search(r":\s*\n+([^\n]{12,})\s*\n+[—–-]", text)
     if m_req:
         req_sub = m_req.group(1).strip()
         if req_sub:
@@ -297,6 +300,27 @@ def update_memory(
                 channel="dom_text",
                 step=step,
                 exact_text=rules_snip,
+            )
+
+    # (e) Lưu tổng quát mọi tấm cận cảnh chỉ-đọc khác khi đề ẩn đổi tên đồ vật (trừ cận cảnh sách chứa LC-xx chưa mở khóa)
+    has_any_stamp_in_text = bool(re.search(r"\bLC-\d{2,4}\b", text))
+    has_interactive_form = any(
+        isinstance(r, Mapping) and r.get("role") in ("textbox", "combobox", "checkbox", "radio")
+        for r in refs
+    )
+    if close_ref is not None and not has_any_stamp_in_text and not has_interactive_form and not alerts:
+        raw_cu_label = str(close_ref.get("name") or "")[len("Cất lại:"):].strip()
+        cu_slug = re.sub(r"\W+", "_", normalize_dom_text(raw_cu_label)).strip("_")[:32]
+        cu_snip = text[:700].strip()
+        if cu_slug and cu_snip and f"closeup_{cu_slug}" not in (memory.get("verified_facts") or {}):
+            _put_verified(
+                memory,
+                f"closeup_{cu_slug}",
+                cu_snip,
+                durability="durable",
+                channel="dom_text",
+                step=step,
+                exact_text=cu_snip,
             )
 
     # ------------------------------------------------------------------ 3.2 Nhóm A: Mã tem LC-xx (giả thuyết vs mở khóa xác thực)
