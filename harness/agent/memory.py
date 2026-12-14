@@ -191,7 +191,7 @@ def update_memory(
         # Dùng (?:[A-Z](?![a-z])|\d)+ để không nuốt chữ 'C' hoa đứng đầu nút 'Copy' dính liền trong innerText
         acc_seg = r"(?:[A-Z](?![a-z])|\d)+"
         m_recv = re.search(
-            rf"[Tt]ài\s+khoản\s+nhận(?:\s+cọc)?[^:\n]{{0,55}}?[:\s]+({acc_seg}(?:-{acc_seg})+)",
+            rf"[Tt]ài\s+khoản[^:\n]{{0,60}}?[:\s]+({acc_seg}(?:-{acc_seg})+)",
             text,
         ) or re.search(rf"\b(TK-{acc_seg}(?:-{acc_seg})*)", text)
         if m_recv:
@@ -334,26 +334,23 @@ def update_memory(
             memory["selected_stamp"] = stamp_val
             _remove_unverified_stamp(memory, stamp_val)
     else:
-        is_book_closeup = (
-            has_locked_marker
-            or "gáy sách" in norm_text
-            or "in trên gáy" in norm_text
-            or "tem lưu chiểu" in norm_text
-            or "cận cảnh ấn bản" in norm_text
-            or "cận cảnh vật phẩm" in norm_text
+        has_combobox = any(isinstance(r, Mapping) and r.get("role") == "combobox" for r in refs)
+        is_ledger_view = ("sổ giao dịch" in norm_text and "mã phiếu" in norm_text) or (
+            "trạng thái" in norm_text and "mã phiếu" in norm_text
         )
-        if is_book_closeup:
-            m_st = re.search(r"\b(LC-\d{2,4})\b", text)
-            if m_st:
-                _put_unverified(
-                    memory,
-                    "candidate_stamp",
-                    m_st.group(1),
-                    step=step,
-                    exact_text=m_st.group(0),
-                    channel="dom_text",
-                    extra={"rooms_completed_count": len(rooms_completed)},
-                )
+        found_stamps = list(dict.fromkeys(re.findall(r"\b(LC-\d{2,4})\b", text)))
+        is_book_closeup = (not has_combobox) and (not is_ledger_view) and (has_locked_marker or len(found_stamps) == 1)
+        if is_book_closeup and found_stamps:
+            stamp_val = found_stamps[0]
+            _put_unverified(
+                memory,
+                "candidate_stamp",
+                stamp_val,
+                step=step,
+                exact_text=stamp_val,
+                channel="dom_text",
+                extra={"rooms_completed_count": len(rooms_completed)},
+            )
 
     # ------------------------------------------------------------------ 3.3 Nhóm D: Hạn dùng trạng thái biểu mẫu (ephemeral)
     form_controls = [
