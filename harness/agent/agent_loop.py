@@ -68,4 +68,7 @@ def run_agent_step(
         # Runtime coi `done` là bỏ cuộc (trượt phòng ngay); phòng chỉ xong khi cửa thật sự mở.
         # Đổi sang `wait` để giữ phòng và quan sát lại ở bước sau.
         return {"type": "wait", "reason": "chặn done sớm: " + str(parsed.get("reason") or "")[:120]}
+    if action_type.strip() == "visual_triage_shelf" and not route.get("use_visual_decision"):
+        # Không ở kệ ảnh mà model gọi visual_triage_shelf sẽ làm runner trượt VISION_FAILED ngay lập tức
+        return {"type": "wait", "reason": "chặn gọi nhầm visual_triage_shelf khi không có kệ ảnh"}
     return dict(parsed)

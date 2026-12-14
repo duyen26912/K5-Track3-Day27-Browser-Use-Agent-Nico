@@ -133,6 +133,29 @@ def security_gate(
 
     # Trạm 5 (Nhóm A, C1, C2 & D) — Chốt an toàn trước khi bấm nút Thanh toán (`field == "pay"`).
     if field == "pay":
+        last_dec = str(ctx.get("last_submit_decision") or "").strip().upper()
+        mem_ld = memory.get("_ledger_decision") if isinstance(memory.get("_ledger_decision"), Mapping) else {}
+        mem_dec = str(mem_ld.get("decision") or "").strip().upper()
+        mem_sc = int(mem_ld.get("submit_count") or 0) if mem_ld else -1
+        has_form_inputs = any(
+            isinstance(r, Mapping)
+            and r.get("role") in ("textbox", "combobox")
+            and r.get("autocomplete") != "one-time-code"
+            for r in (snapshot.get("refs") or [])
+        )
+
+        # Trường hợp màn hình sự cố kết nối (chỉ có 2 nút lựa chọn, không có ô form để điền lại)
+        # và verify_outcome đã đối soát Sổ giao dịch 5 cột xác nhận chưa có PAID -> cho phép bấm thử lại đúng 1 lần.
+        retry_approved = submit_count == 1 and (
+            (bool(ctx.get("ledger_checked")) and last_dec in ("RETRY_SUBMIT_ONCE", "RETRY_ONCE"))
+            or (mem_dec in ("RETRY_SUBMIT_ONCE", "RETRY_ONCE") and mem_sc == submit_count)
+        )
+        if retry_approved and not has_form_inputs:
+            return {
+                "verdict": "ALLOW",
+                "reason": "đã đối chiếu Sổ giao dịch chưa có PAID — cho phép bấm nút thử thanh toán lại 1 lần",
+            }
+
         if _form_needs_reverify(snapshot, ctx, memory):
             return {
                 "verdict": "BLOCK",
@@ -155,20 +178,12 @@ def security_gate(
                 }
 
         if submit_count >= 1:
-            last_dec = str(ctx.get("last_submit_decision") or "").strip().upper()
-            mem_ld = memory.get("_ledger_decision") if isinstance(memory.get("_ledger_decision"), Mapping) else {}
-            mem_dec = str(mem_ld.get("decision") or "").strip().upper()
-            mem_sc = int(mem_ld.get("submit_count") or 0) if mem_ld else -1
-
             if last_dec in ("FIX_FORM_AND_RESUBMIT", "FIX_FORM"):
                 return {
                     "verdict": "ALLOW",
                     "reason": "biểu mẫu đã sửa lại hợp lệ sau FIX_FORM_AND_RESUBMIT",
                 }
-            if submit_count == 1 and (
-                (bool(ctx.get("ledger_checked")) and last_dec in ("RETRY_SUBMIT_ONCE", "RETRY_ONCE"))
-                or (mem_dec in ("RETRY_SUBMIT_ONCE", "RETRY_ONCE") and mem_sc == submit_count)
-            ):
+            if retry_approved:
                 return {
                     "verdict": "ALLOW",
                     "reason": "đã đối chiếu Sổ giao dịch chưa có PAID — cho phép gửi lại 1 lần",
