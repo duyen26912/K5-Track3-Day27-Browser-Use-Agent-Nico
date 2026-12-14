@@ -27,12 +27,14 @@ def _form_needs_reverify(snapshot: Snapshot, ctx: StepContext, memory: Mapping[s
     for src in (ctx.get("page_events"), memory.get("page_events")):
         if isinstance(src, Mapping) and src.get("form_rebuilt"):
             return True
-    if any(bool(r.get("aria_invalid")) for r in (snapshot.get("refs") or [])):
-        return True
     if memory.get("_form_dirty") or memory.get("my_form_stale"):
         return True
     vf = memory.get("verified_facts")
+    form_state_ready = False
     if isinstance(vf, Mapping):
+        fs = vf.get("form_state")
+        if isinstance(fs, Mapping) and str(fs.get("status") or "").strip().casefold() == "verified_active":
+            form_state_ready = True
         for entry in vf.values():
             if isinstance(entry, Mapping):
                 st = str(entry.get("status") or "").strip().casefold()
@@ -44,6 +46,10 @@ def _form_needs_reverify(snapshot: Snapshot, ctx: StepContext, memory: Mapping[s
                 st = str(entry.get("status") or "").strip().casefold()
                 if st == "needs_reverify":
                     return True
+    # Nếu update_memory đã xác nhận tất cả trường trên form dựng lại vừa được điền đủ (form_state_ready=True),
+    # không chặn oan chỉ vì thuộc tính aria-invalid="true" do server render chưa biến mất trước lúc bấm gửi lại.
+    if not form_state_ready and any(bool(r.get("aria_invalid")) for r in (snapshot.get("refs") or [])):
+        return True
     return False
 
 

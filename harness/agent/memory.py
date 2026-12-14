@@ -178,9 +178,14 @@ def update_memory(
 
     # ------------------------------------------------------------------ 3.1 Trích dữ kiện bền từ các tấm cận cảnh đang mở
     # (a) Khay ví / Thẻ ví thành viên: tài khoản nhận cọc & mức cọc quy định
+    # Chỉ trích khi thực sự đang mở Khay ví (không khớp nhầm nút nền "Khay ví..." hay cảnh báo lỗi trên Máy thu ngân)
     is_wallet_view = (
-        any(k in norm_text for k in ("khay ví", "thẻ ví", "mức cọc quy định", "số dư đầu phiên", "tài khoản nhận cọc chính thức"))
+        not alerts
         and "sổ giao dịch:" not in norm_text
+        and any(
+            k in norm_text
+            for k in ("thẻ ví thành viên", "số dư đầu phiên", "mức cọc quy định", "tài khoản nhận cọc chính thức")
+        )
     )
     if is_wallet_view:
         # Dùng (?:[A-Z](?![a-z])|\d)+ để không nuốt chữ 'C' hoa đứng đầu nút 'Copy' dính liền trong innerText
@@ -202,7 +207,7 @@ def update_memory(
             )
 
         m_amt = re.search(
-            r"(?:[Mm]ức\s+cọc(?:\s+quy\s+định)?|[Ss]ố\s+tiền\s+cọc\s+quy\s+định)\D{0,45}?(\d[\d., ]*\d)",
+            r"(?:[Mm]ức\s+cọc\s+quy\s+định|[Ss]ố\s+tiền\s+cọc\s+quy\s+định)\D{0,45}?(\d[\d., ]*\d)",
             text,
         )
         if m_amt:
