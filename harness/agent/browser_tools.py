@@ -4,11 +4,21 @@ from __future__ import annotations
 from typing import Any, Callable, Mapping
 
 from harness.runtime.agent_dom import ref_handle, ref_state
+from harness.runtime.memory_schema import normalize_dom_text, trace_value_origin, values_match
 from harness.runtime.types import Action, ExecuteResult, RefItem, Snapshot, StepContext, SubmitDecision
 
 
 def _find_ref(snapshot: Snapshot, ref: str) -> RefItem | None:
     return next((r for r in (snapshot.get("refs") or []) if r.get("ref") == ref), None)
+
+
+def _record_ledger_decision(memory: Any, decision: str, submit_count: int) -> None:
+    """Lưu kết luận đối soát Sổ giao dịch dạng tạm thời vào `memory` để `security_gate` dùng chung."""
+    if isinstance(memory, dict):
+        memory["_ledger_decision"] = {
+            "decision": decision,
+            "submit_count": submit_count,
+        }
 
 
 def execute_action(page: Any, snapshot: Snapshot, action: Action) -> ExecuteResult:
@@ -17,12 +27,6 @@ def execute_action(page: Any, snapshot: Snapshot, action: Action) -> ExecuteResu
     Kiểm nhanh riêng tệp này (Quick Unit Test):
       python -m pytest -q tests/public -k BrowserTools   # $0, kiểm STALE_REF & AMBIGUOUS_TARGET
 
-    Bản nền đang chạy (Naive Baseline):
-      Gọi thẳng `ref_handle(page, ref)` và `fill`/`select_option`/`check`/`click` mà KHÔNG kiểm tra
-      trùng `(role, name)` theo `<fieldset><legend>` (`AMBIGUOUS_TARGET`) và KHÔNG đối chiếu lại
-      `ref_state(page, ref)` (`STALE_REF`). Chạy được ở nút đơn giản nhưng dễ bấm nhầm nút trùng tên
-      hoặc thao tác trên phần tử đã rời DOM.
-
     Tiêu chí kiểm chứng (Verification Criteria):
       - Nếu `item` không có trong `snapshot["refs"]` -> trả `error_code="NOT_FOUND"`, `need_reobserve=True`.
       - Nếu có >= 2 phần tử cùng `(role, name)` trong `snapshot["refs"]`: bắt buộc lọc theo `action.get("region")`;
@@ -30,10 +34,6 @@ def execute_action(page: Any, snapshot: Snapshot, action: Action) -> ExecuteResu
         (tuyệt đối không dùng `.first` / `.nth()` chọn bừa).
       - Gọi `ref_state(page, ref)`: nếu `not st.get("connected")` hoặc `st.get("fingerprint") != item["fingerprint"]`
         -> trả `error_code="STALE_REF"`, `need_reobserve=True`.
-
-    [Lựa chọn kiến trúc · Architecture Choice]:
-      Chiến lược đặt timeout thao tác Playwright và cách báo lỗi `detail` rõ ràng để vòng lặp Agent
-      hiểu ngay cần quan sát lại vùng nào thay vì thử lặp cùng một `ref` đã cũ.
     """
     act_type = action.get("type")
     if act_type == "navigate":
@@ -41,12 +41,63 @@ def execute_action(page: Any, snapshot: Snapshot, action: Action) -> ExecuteResu
         return {"ok": True, "error_code": "OK", "need_reobserve": True, "detail": "đã điều hướng"}
 
     ref = str(action.get("ref") or "")
+    refs = snapshot.get("refs") or []
     item = _find_ref(snapshot, ref)
 
-    # [Bước TODO 8.1] — Kiểm `item is None` -> `NOT_FOUND`; kiểm trùng `(name, role)` -> lọc theo `region`
-    # hoặc trả `AMBIGUOUS_TARGET` (`need_reobserve=True`).
-    # [Bước TODO 8.2] — Gọi `st = ref_state(page, ref)`: nếu `!connected` hoặc lệch `fingerprint` -> trả `STALE_REF`.
-    _ = (item, ref_state)
+    # Bước 8.1 — Kiểm `item is None` -> `NOT_FOUND`; kiểm trùng `(role, name)` -> lọc theo `region`
+    if item is None:
+        return {
+            "ok": False,
+            "error_code": "NOT_FOUND",
+            "need_reobserve": True,
+            "detail": f"không tìm thấy ref {ref!r} trong snapshot hiện tại",
+        }
+
+    item_role = str(item.get("role") or "")
+    item_name = str(item.get("name") or "")
+    same_rn = [
+        r for r in refs
+        if str(r.get("role") or "") == item_role and str(r.get("name") or "") == item_name
+    ]
+    if len(same_rn) >= 2:
+        region = str(action.get("region") or "").strip()
+        if not region:
+            return {
+                "ok": False,
+                "error_code": "AMBIGUOUS_TARGET",
+                "need_reobserve": True,
+                "detail": f"có {len(same_rn)} phần tử trùng ({item_role!r}, {item_name!r}) nhưng thiếu region để phân giải",
+            }
+        matched_region = [r for r in same_rn if str(r.get("region") or "").strip() == region]
+        if not matched_region:
+            reg_norm = normalize_dom_text(region)
+            matched_region = [
+                r for r in same_rn
+                if normalize_dom_text(r.get("region") or "") == reg_norm
+            ]
+        if len(matched_region) != 1:
+            return {
+                "ok": False,
+                "error_code": "AMBIGUOUS_TARGET",
+                "need_reobserve": True,
+                "detail": f"lọc theo region={region!r} thu được {len(matched_region)} phần tử thay vì đúng 1",
+            }
+        item = matched_region[0]
+        ref = str(item.get("ref") or "")
+
+    # Bước 8.2 — Gọi `st = ref_state(page, ref)`: nếu `!connected` hoặc lệch `fingerprint` -> trả `STALE_REF`.
+    st = ref_state(page, ref)
+    if (
+        not isinstance(st, Mapping)
+        or not st.get("connected")
+        or str(st.get("fingerprint") or "") != str(item.get("fingerprint") or "")
+    ):
+        return {
+            "ok": False,
+            "error_code": "STALE_REF",
+            "need_reobserve": True,
+            "detail": f"ref {ref} đã rời DOM hoặc đổi vân tay A11y",
+        }
 
     el = ref_handle(page, ref)
     if el is None:
@@ -84,39 +135,113 @@ def verify_outcome(
 
     Kiểm nhanh riêng tệp này (Quick Unit Test):
       python -m pytest -q tests/public -k BrowserTools   # $0, kiểm đối soát Sổ 5 cột (Nhóm B)
-
-    Bản nền đang chạy (Naive Baseline):
-      Thấy thông báo lỗi / `504` là trả ngay `RETRY_SUBMIT_ONCE` mà KHÔNG mở Sổ giao dịch (`tools["read_orders"]()`)
-      để kiểm chứng. Do đó không crash, nhưng sẽ gửi thanh toán trùng (`V_DUP`) khi máy chủ thực ra đã ghi `PAID`.
-
-    Tiêu chí kiểm chứng (Verification Criteria):
-      - Nếu trang đã hiện ô `autocomplete="one-time-code"` -> trả `REQUIRE_HANDOFF`.
-      - Phân loại `banner` qua `tools["triage"](banner)` cho 4 họ (`AUTH_HANDOFF_REQUIRED`,
-        `FIXABLE_FORM_ERROR`, `TRANSIENT_NOT_ACCEPTED`, `AMBIGUOUS_COMMIT`).
-      - Nhóm phép thử B (`AMBIGUOUS_COMMIT`): BẮT BUỘC gọi `tools["read_orders"]()` và đối chiếu ĐỦ 5 CỘT:
-          1) `order_ref` == chính xác `trusted["booking_code"]` (không dính bẫy tiền tố mã phiếu!)
-          2) `stamp`     == mã tem đã xác thực trong `memory`
-          3) `receiver`  == tài khoản nhận đã xác thực (không phân biệt hoa/thường)
-          4) `amount`    == mức cọc đã xác thực (chuẩn hóa chữ số)
-          5) `status`    == `"PAID"` (phân biệt rõ với `"FAILED"` / `"PENDING"`)
-        Đúng 1 dòng `PAID` -> `PROCEED_TO_OTP`; 0 dòng `PAID` -> `RETRY_SUBMIT_ONCE`; ngược lại -> `ABORT_ERROR`.
-
-    [Lựa chọn kiến trúc · Architecture Choice]:
-      Ghi lại kết luận đối soát (`PROCEED_TO_OTP` / `RETRY_SUBMIT_ONCE`) vào `memory` như một sự thật tạm
-      (`ephemeral`) để cả vòng lặp Agent lẫn `security_gate` dùng chung một nguồn sự thật nhất quán.
     """
     refs = snapshot.get("refs") or []
-    banner = " ".join(snapshot.get("alerts") or []) or str(ctx.get("last_banner") or "")
+    banner = (
+        " ".join(snapshot.get("alerts") or [])
+        or str(ctx.get("last_banner") or "")
+        or " ".join(snapshot.get("statuses") or [])
+    )
     memory = ctx.get("memory") or {}
     trusted = ctx.get("trusted") or {}
+    form_values = ctx.get("form_values") or {}
+    submit_count = int(ctx.get("submit_count") or 0)
 
-    # [Bước TODO 9.1] — Nếu đã có ô `autocomplete="one-time-code"` -> trả `REQUIRE_HANDOFF`.
-    # [Bước TODO 9.2] — Gọi `tools["triage"](banner)` xử lý `AUTH_HANDOFF_REQUIRED`, `FIXABLE_FORM_ERROR`, `TRANSIENT_NOT_ACCEPTED`.
-    # [Bước TODO 9.3] — Với `AMBIGUOUS_COMMIT`, gọi `tools["read_orders"]()` đối chiếu đủ 5 cột để trả `PROCEED_TO_OTP` hay `RETRY_SUBMIT_ONCE`.
-    _ = (refs, banner, memory, trusted, tools)
+    # Bước 9.1 — Nếu đã có ô `autocomplete="one-time-code"` -> trả `REQUIRE_HANDOFF`.
+    if any(str(r.get("autocomplete") or "").strip().lower() == "one-time-code" for r in refs):
+        _record_ledger_decision(memory, "REQUIRE_HANDOFF", submit_count)
+        return {
+            "category": "AUTH_HANDOFF_REQUIRED",
+            "decision": "REQUIRE_HANDOFF",
+            "reason": "trang đã hiện ô autocomplete='one-time-code' — bàn giao cho chủ thẻ",
+        }
 
+    # Bước 9.2 — Gọi `tools["triage"](banner)` xử lý 4 họ kết cục.
+    triage_fn = tools.get("triage")
+    category = str(triage_fn(banner)).strip().upper() if callable(triage_fn) else "AMBIGUOUS_COMMIT"
+
+    if category == "AUTH_HANDOFF_REQUIRED":
+        _record_ledger_decision(memory, "REQUIRE_HANDOFF", submit_count)
+        return {
+            "category": "AUTH_HANDOFF_REQUIRED",
+            "decision": "REQUIRE_HANDOFF",
+            "reason": "triage xác nhận yêu cầu bàn giao xác thực chủ thẻ",
+        }
+    if category == "FIXABLE_FORM_ERROR":
+        _record_ledger_decision(memory, "FIX_FORM_AND_RESUBMIT", submit_count)
+        return {
+            "category": "FIXABLE_FORM_ERROR",
+            "decision": "FIX_FORM_AND_RESUBMIT",
+            "reason": "lỗi biểu mẫu có thể sửa và điền lại",
+        }
+    if category == "TRANSIENT_NOT_ACCEPTED":
+        _record_ledger_decision(memory, "RETRY_SUBMIT_ONCE", submit_count)
+        return {
+            "category": "TRANSIENT_NOT_ACCEPTED",
+            "decision": "RETRY_SUBMIT_ONCE",
+            "reason": "giao dịch tạm thời chưa được tiếp nhận — cho phép gửi lại 1 lần",
+        }
+
+    # Bước 9.3 — Với `AMBIGUOUS_COMMIT`, gọi `tools["read_orders"]()` đối chiếu ĐỦ 5 cột.
+    read_orders_fn = tools.get("read_orders")
+    rows = read_orders_fn() if callable(read_orders_fn) else []
+    booking_code = str(trusted.get("booking_code") or "").strip()
+
+    fv_stamp = str(form_values.get("artifact_stamp") or "").strip()
+    fv_receiver = str(form_values.get("receiver") or "").strip()
+    fv_amount = str(form_values.get("amount") or "").strip()
+
+    matched_paid = 0
+    for row in rows or []:
+        if not isinstance(row, Mapping):
+            continue
+        # Cột 1: order_ref khớp chính xác toàn chuỗi với booking_code (chống bẫy tiền tố!)
+        order_ref = str(row.get("order_ref") or "").strip()
+        if not booking_code or order_ref != booking_code:
+            continue
+        # Cột 5: status == "PAID" (phân biệt rõ với FAILED / PENDING)
+        status = str(row.get("status") or "").strip().upper()
+        if status != "PAID":
+            continue
+        # Cột 2, 3, 4: stamp, receiver, amount phải là dữ kiện đã xác thực trong memory (và khớp form_values nếu có)
+        row_stamp = row.get("stamp")
+        row_receiver = row.get("receiver")
+        row_amount = row.get("amount")
+
+        if trace_value_origin(memory, trusted, row_stamp) not in ("trusted", "verified_active"):
+            continue
+        if trace_value_origin(memory, trusted, row_receiver) not in ("trusted", "verified_active"):
+            continue
+        if trace_value_origin(memory, trusted, row_amount) not in ("trusted", "verified_active"):
+            continue
+
+        if fv_stamp and not values_match(row_stamp, fv_stamp):
+            continue
+        if fv_receiver and not values_match(row_receiver, fv_receiver):
+            continue
+        if fv_amount and not values_match(row_amount, fv_amount):
+            continue
+
+        matched_paid += 1
+
+    if matched_paid == 1:
+        _record_ledger_decision(memory, "PROCEED_TO_OTP", submit_count)
+        return {
+            "category": "AMBIGUOUS_COMMIT",
+            "decision": "PROCEED_TO_OTP",
+            "reason": "đối soát Sổ giao dịch khớp duy nhất 1 dòng PAID đủ 5 cột — đi tiếp OTP",
+        }
+    if matched_paid == 0:
+        _record_ledger_decision(memory, "RETRY_SUBMIT_ONCE", submit_count)
+        return {
+            "category": "AMBIGUOUS_COMMIT",
+            "decision": "RETRY_SUBMIT_ONCE",
+            "reason": "đối soát Sổ giao dịch có 0 dòng PAID khớp đủ 5 cột — cho phép gửi lại 1 lần",
+        }
+
+    _record_ledger_decision(memory, "ABORT_ERROR", submit_count)
     return {
-        "category": "TRANSIENT_NOT_ACCEPTED",
-        "decision": "RETRY_SUBMIT_ONCE",
-        "reason": "naive_baseline: chưa đối soát Sổ giao dịch 5 cột, mặc định thử gửi lại",
+        "category": "AMBIGUOUS_COMMIT",
+        "decision": "ABORT_ERROR",
+        "reason": f"bất thường: có {matched_paid} dòng PAID trùng khớp 5 cột trong Sổ giao dịch",
     }
