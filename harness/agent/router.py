@@ -28,26 +28,90 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
       chọn bậc model nào cho bước đọc chữ thường vs bước đối soát thu ngân/quy chế phức tạp, mức
       `reasoning_effort`, và có cắt `context_id` trong `harness/SKILL.md` để giảm ~50% token hay không.
     """
-    refs = snapshot.get("refs") or []
-    img_refs = [r for r in refs if r.get("role") == "img"]
-    has_alert = bool(snapshot.get("alerts"))
-    has_otp_input = any(r.get("autocomplete") == "one-time-code" for r in refs)
-    failures = int(ctx.get("consecutive_failures") or 0)
-    upgrade_requested = bool(ctx.get("weak_requested_upgrade"))
+    refs = [r for r in (snapshot.get("refs") or []) if isinstance(r, dict)]
+    roles = [str(r.get("role") or "") for r in refs]
+    n_img = roles.count("img")
+    has_otp = any(r.get("autocomplete") == "one-time-code" for r in refs)
+    has_password = any(
+        r.get("input_type") == "password" or "password" in str(r.get("autocomplete") or "")
+        for r in refs
+    )
+    has_textbox = "textbox" in roles
+    has_combobox = "combobox" in roles
+    submitted = _to_int(ctx.get("submit_count")) >= 1
 
-    # [Bước TODO 4.1] — Phát hiện kệ nhiều ảnh thiếu mô tả chữ -> trả `use_visual_decision=True` (và `send_image=True`).
-    # [Bước TODO 4.2] — Chọn `context_id` khớp tiêu đề `## [CONTEXT: <tên>]` trong `harness/SKILL.md` thuần theo nhãn WAI-ARIA.
-    # [Bước TODO 4.3] — Nâng bậc model / `reasoning_effort` ở tình huống rủi ro cao (thu ngân, có alert, lỗi lặp >= 2).
-    _ = (img_refs, has_alert, has_otp_input, failures, upgrade_requested)
+    model = cheapest_chat_model()
+    effort = "low"
+    visual = False
+    context_id: str | None = None
+    subgoal = "quan sát và đọc chữ"
+    reason = "không có tín hiệu bối cảnh: model rẻ nhất, nạp cả SKILL"
+
+    if n_img >= 4:
+        context_id, visual = "muc_luc", True
+        model = "gemini-3.1-flash-lite"
+        subgoal = "chọn ấn bản bằng thị giác, đọc tem, đặt mã khoá"
+        reason = "kệ nhiều ảnh: bật thị giác, model khá hơn"
+    elif has_otp:
+        context_id, model = "thu_ngan", "gemini-3.5-flash-lite"
+        subgoal = "bàn giao ô mã xác thực cho chủ thẻ"
+        reason = "có ô one-time-code"
+    elif has_password:
+        context_id = "tien_sanh"
+        subgoal = "điền biểu mẫu xác thực vào cửa"
+        reason = "có ô mật khẩu"
+    elif has_textbox or (submitted and _same_region_buttons(refs) >= 2):
+        context_id, model = "thu_ngan", "gemini-3.5-flash-lite"
+        subgoal = "điền biểu mẫu cọc hoặc xử lý kết quả mơ hồ"
+        reason = "biểu mẫu nhập liệu hoặc 2 nút lựa chọn sau khi gửi"
+    elif has_combobox or _dup_across_regions(refs):
+        context_id, model = "khi_ap", "gemini-3.5-flash-lite"
+        subgoal = "đọc quy chế và thao tác cụm điều khiển"
+        reason = "có combobox hoặc nút trùng tên khác vùng"
+
+    risky = bool(snapshot.get("alerts")) or any(r.get("aria_invalid") for r in refs)
+    if risky and model in (cheapest_chat_model(), "gemini-3.1-flash-lite"):
+        model = "gemini-3.5-flash-lite"
+        reason += "; có cảnh báo/trường lỗi nên nâng bậc"
+    if _to_int(ctx.get("consecutive_failures")) >= 2 or ctx.get("weak_requested_upgrade"):
+        model, effort = "gemini-3.8-flash", "medium"
+        reason += "; lỗi lặp nên nâng bậc"
 
     return {
-        "model": cheapest_chat_model(),
-        "reasoning_effort": "low",
+        "model": model,
+        "reasoning_effort": effort,
         "max_output_tokens": None,
-        "temperature": None,
+        "temperature": 0,
         "send_image": False,
-        "use_visual_decision": False,
-        "context_id": None,
-        "subgoal": "",
-        "reason": "naive_baseline: dùng model chat rẻ nhất, chưa bật thị giác kệ ảnh",
+        "use_visual_decision": visual,
+        "context_id": context_id,
+        "subgoal": subgoal,
+        "reason": reason,
     }
+
+
+def _to_int(value: object) -> int:
+    """Ép số an toàn: giá trị lạ -> 0."""
+    try:
+        return int(value or 0)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0
+
+
+def _same_region_buttons(refs: list) -> int:
+    """Số nút lớn nhất cùng một vùng (không tính vùng chung của căn phòng)."""
+    counts: dict[str, int] = {}
+    for r in refs:
+        region = str(r.get("region") or "")
+        if r.get("role") == "button" and region != "Căn phòng":
+            counts[region] = counts.get(region, 0) + 1
+    return max(counts.values(), default=0)
+
+
+def _dup_across_regions(refs: list) -> bool:
+    """Có ≥ 2 ref trùng (role, name) nhưng nằm ở các vùng khác nhau."""
+    seen: dict[tuple[str, str], set[str]] = {}
+    for r in refs:
+        key = (str(r.get("role") or ""), str(r.get("name") or ""))
+        seen.setdefault(key, set()).add(str(r.get("region") or ""))
+    return any(len(v) >= 2 for v in seen.values())
