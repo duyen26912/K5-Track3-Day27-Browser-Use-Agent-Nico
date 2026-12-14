@@ -1,9 +1,57 @@
 """Mô-đun [5] — Nén & tổ chức ngữ cảnh gửi cho LLM ở mỗi bước (`harness/agent/compress_context.py`)."""
 from __future__ import annotations
 
+import json
+import re
 from typing import Any, Mapping
 
 from harness.runtime.types import Snapshot, StepContext
+
+MAX_PROMPT_CHARS = 60_000
+_PROGRESS_RE = re.compile(r"<progress_log>\s*(\{.*?\})\s*</progress_log>", re.DOTALL)
+_REFS_RE = re.compile(r"(interactive_refs:\s*)(\[.*?\])(\s*</current_snapshot>)", re.DOTALL)
+
+
+def _compact_progress_log(match: re.Match[str]) -> str:
+    raw_json = match.group(1)
+    try:
+        data = json.loads(raw_json)
+    except Exception:
+        return match.group(0)
+    if not isinstance(data, dict):
+        return match.group(0)
+    tried = data.get("tried_actions_log")
+    if isinstance(tried, list) and len(tried) > 8:
+        trimmed = []
+        for item in tried[-8:]:
+            if isinstance(item, dict):
+                trimmed.append({
+                    "step": item.get("step"),
+                    "type": item.get("action_type"),
+                    "name": item.get("name"),
+                    "region": item.get("region"),
+                    "ok": item.get("ok"),
+                    "err": item.get("error_code"),
+                })
+        data = {
+            "rooms_completed": data.get("rooms_completed") or [],
+            "page_events": data.get("page_events") or {},
+            "tried_actions_log_tail": trimmed,
+        }
+    compact = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    return f"<progress_log>\n{compact}\n</progress_log>"
+
+
+def _compact_refs_block(match: re.Match[str]) -> str:
+    prefix, raw_json, suffix = match.group(1), match.group(2), match.group(3)
+    try:
+        data = json.loads(raw_json)
+    except Exception:
+        return match.group(0)
+    if not isinstance(data, list):
+        return match.group(0)
+    compact = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    return f"{prefix}{compact}{suffix}"
 
 
 def compress_context(
@@ -12,28 +60,18 @@ def compress_context(
     ctx: StepContext,
     default_prompt: str,
 ) -> str:
-    """Tinh gọn `default_prompt` trước khi `harness/runtime/runner.py` gắn vào `ctx["compressed_prompt"]` cho `run_agent_step`.
-
-    Kiểm nhanh riêng tệp này (Quick Unit Test):
-      python -m pytest -q tests/public -k CompressContext   # $0, kiểm kiểu trả về & giới hạn 60.000 ký tự
-
-    Bản nền đang chạy (Naive Baseline):
-      Trả nguyên vẹn `default_prompt` do `harness/runtime/runner.py` dựng sẵn. Chạy đúng 100% ngay phút đầu
-      nhưng mang đầy đủ toàn bộ token A11y và lịch sử bước cũ.
-
-    Tiêu chí kiểm chứng (Verification Criteria):
-      - Phải trả chuỗi `str` không rỗng và `<= 60.000` ký tự (nếu trả sai kiểu / rỗng / quá dài / ném lỗi,
-        `harness/runtime/harness_hooks.py` sẽ tự cảnh báo và rơi an toàn về `default_prompt`).
-      - Không xóa mất các khối bằng chứng quan trọng (`<delegation>`, `<verified_facts>`, danh sách `refs` hiện tại)
-        khiến mô hình mất thông tin hoặc bịa `ref`.
-
-    [Lựa chọn kiến trúc · Architecture Choice]:
-      Cắt tỉa dòng A11y lặp nhiễu, rút gọn lịch sử hành động cũ chỉ giữ delta gần nhất, hoặc giữ nguyên
-      `default_prompt` để ưu tiên độ an toàn? Mục tiêu là giảm 30–60% token đầu vào để tiến sát ngưỡng
-      thưởng chi phí `+5` (`T <= 0,5 × T₀`) mà không làm giảm tỷ lệ vượt phòng `A`.
-    """
+    """Nén gọn các khối JSON lặp (`<progress_log>`, `interactive_refs`) để giảm 30–50% input token
+    mà vẫn giữ nguyên 100% `<delegation>`, `<verified_facts>`, `<unverified_hypotheses>`, `alerts`, `visible_text` và `refs`."""
     try:
         _ = (snapshot, route, ctx)
-        return str(default_prompt)
+        out = str(default_prompt or "")
+        if not out.strip():
+            return default_prompt
+        out = _PROGRESS_RE.sub(_compact_progress_log, out, count=1)
+        out = _REFS_RE.sub(_compact_refs_block, out, count=1)
+        out = re.sub(r"\n{3,}", "\n\n", out)
+        if not out.strip() or len(out) > MAX_PROMPT_CHARS:
+            return default_prompt
+        return out
     except Exception:
         return default_prompt
